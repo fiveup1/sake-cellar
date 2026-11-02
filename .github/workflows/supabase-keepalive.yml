@@ -1,0 +1,44 @@
+name: Supabase Keepalive
+
+# 每天打一次 Supabase REST API,避免免費方案因閒置超過約一週被自動暫停。
+# 需要在 repo 的 Settings > Secrets and variables > Actions 設定:
+#   SUPABASE_URL       例如 https://xxxxx.supabase.co
+#   SUPABASE_ANON_KEY  Supabase 專案 Settings > API 的 anon public key
+
+on:
+  schedule:
+    - cron: "0 3 * * *"   # 每天 03:00 UTC(台灣時間 11:00)
+  workflow_dispatch:       # 可在 Actions 頁面手動執行
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST API
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          TABLE: sakes
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_ANON_KEY}" ]; then
+            echo "::error::SUPABASE_URL 或 SUPABASE_ANON_KEY 這兩個 secret 還沒設定"
+            exit 1
+          fi
+
+          code=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" \
+            "${SUPABASE_URL}/rest/v1/${TABLE}?select=id&limit=1" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}")
+
+          echo "HTTP ${code}"
+          head -c 500 /tmp/resp.txt; echo
+
+          # 2xx 即成功;RLS 擋掉而回傳空陣列 [] 也算,查詢一樣有碰到資料庫
+          if [ "$code" -lt 200 ] || [ "$code" -ge 300 ]; then
+            echo "::error::Supabase keepalive 失敗,HTTP ${code}"
+            exit 1
+          fi
+
+          echo "Supabase keepalive OK"
