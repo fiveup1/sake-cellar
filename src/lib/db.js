@@ -55,6 +55,22 @@ export async function fetchSakesTextOnly({ limit = 100, offset = 0 } = {}) {
   } catch { return []; }
 }
 
+// 只查總筆數（不抓資料），給頂部「蔵 XX 本」顯示用，極省記憶體
+export async function countSakes() {
+  if (hasSupabase) {
+    const { count, error } = await supabase
+      .from("sakes")
+      .select("id", { count: "exact", head: true });
+    if (error) { console.error(error); return null; }
+    return count ?? 0;
+  }
+  try {
+    const d = localStorage.getItem(LOCAL_KEY);
+    const all = d ? JSON.parse(d) : [];
+    return all.length;
+  } catch { return 0; }
+}
+
 // 背景補圖：給一組 id，回傳 { id -> imageUrl } 對照表
 export async function fetchImageUrls(ids) {
   if (!hasSupabase || !ids.length) return {};

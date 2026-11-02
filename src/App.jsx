@@ -471,6 +471,29 @@ function CellarView(props) {
   const sortShort = { "time-desc": "最新加入", "time-asc": "最早加入", "price-desc": "價格高→低", "price-asc": "價格低→高" };
   const failedCount = filtered.filter(s => s.status === "error").length;
 
+  // 🧠 視窗化渲染：畫面一次最多只畫 WINDOW 張卡片，捲到接近底部才加更多。
+  // 避免一次渲染上千張 <img> 把 iPhone Safari 記憶體撐爆（會導致辨識時整個 App 崩潰白屏）。
+  const WINDOW = 60;
+  const [visibleCount, setVisibleCount] = useState(WINDOW);
+  // 搜尋 / 篩選 / 排序 改變時，回到最前面重算
+  useEffect(() => { setVisibleCount(WINDOW); }, [search, filterCat, sortBy]);
+  const visible = filtered.slice(0, visibleCount);
+  const filteredLen = filtered.length;
+  // 監聽外層捲動容器（#cellar-main）：捲到接近底部就多顯示一批
+  useEffect(() => {
+    const el = document.getElementById("cellar-main");
+    if (!el) return;
+    const onScroll = () => {
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
+        setVisibleCount(c => (c < filteredLen ? c + WINDOW : c));
+      }
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    // 初次掛載時，若內容不足一屏也要能補（例如視窗很高）
+    onScroll();
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [filteredLen]);
+
   return (
     <div className="fade-in">
       {/* 搜尋列 + 選取按鈕 */}
@@ -589,21 +612,22 @@ function CellarView(props) {
       ) : (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            {filtered.map(s => (
+            {visible.map(s => (
               <SakeCard key={s.id} sake={s} selected={selected.has(s.id)}
                 selectMode={selectMode || selected.size > 0}
                 onSelect={toggleSelect} onOpen={onOpen} onLongPress={() => setSelectMode(true)} />
             ))}
           </div>
-          {/* 背景自動載入指示（操作優先，不需手動點） */}
-          {hasMore && bgLoading && (
-            <div style={{ textAlign: "center", padding: "18px 0", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
-              <div style={{ width: 14, height: 14, border: `2px solid ${gold}44`, borderTop: `2px solid ${gold}`, borderRadius: "50%", animation: "spin 1s linear infinite" }} />
-              <span style={{ fontSize: 11, color: "#665a44" }}>背景載入更多酒款中…</span>
+          {/* 還有更多未顯示：捲到底會自動載，也可手動點 */}
+          {visibleCount < filtered.length && (
+            <div style={{ textAlign: "center", padding: "18px 0" }}>
+              <button onClick={() => setVisibleCount(c => c + WINDOW)} style={{ background: "rgba(201,146,42,0.12)", border: "1px solid rgba(201,146,42,0.3)", color: gold, borderRadius: 10, padding: "9px 22px", fontSize: 12 }}>
+                顯示更多（{visible.length}/{filtered.length}）
+              </button>
             </div>
           )}
-          {!hasMore && filtered.length > PAGE_HINT && (
-            <div style={{ textAlign: "center", padding: "18px 0", fontSize: 11, color: "#4a4236" }}>— 已全部載入 —</div>
+          {visibleCount >= filtered.length && filtered.length > PAGE_HINT && (
+            <div style={{ textAlign: "center", padding: "18px 0", fontSize: 11, color: "#4a4236" }}>— 已全部顯示 —</div>
           )}
         </>
       )}
