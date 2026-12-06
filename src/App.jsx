@@ -5,6 +5,7 @@ import { extractExif, reverseGeocode } from "./lib/exif";
 import { buildTidyCollage, buildScatteredCollage, downloadDataUrl } from "./lib/collage";
 import TasteMap from "./components/TasteMap";
 import TempScale from "./components/TempScale";
+import JapanMap from "./components/JapanMap";
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -373,6 +374,9 @@ function AppInner() {
         {tab === "collage" && (
           <CollageView sakes={sakes} selected={selected} setSelected={setSelected} setSelectMode={setSelectMode} goCellar={() => setTab("cellar")} />
         )}
+        {tab === "map" && (
+          <JapanMap sakes={sakes} />
+        )}
         {tab === "manage" && (
           <ManageView sakes={sakes} />
         )}
@@ -421,6 +425,7 @@ function AppInner() {
       <nav style={{ position: "fixed", bottom: 0, left: "50%", transform: "translateX(-50%)", width: "100%", maxWidth: 460, background: "rgba(10,6,2,0.92)", backdropFilter: "blur(20px)", borderTop: "1px solid var(--line)", display: "flex", paddingBottom: "env(safe-area-inset-bottom)" }}>
         {[
           { k: "cellar", icon: "蔵", label: "酒窖" },
+          { k: "map", icon: "圖", label: "地圖" },
           { k: "import", icon: "入", label: "匯入" },
           { k: "collage", icon: "繪", label: "拼接" },
           { k: "manage", icon: "管", label: "管理" },
