@@ -375,7 +375,7 @@ function AppInner() {
           <CollageView sakes={sakes} selected={selected} setSelected={setSelected} setSelectMode={setSelectMode} goCellar={() => setTab("cellar")} />
         )}
         {tab === "map" && (
-          <JapanMap sakes={sakes} />
+          <JapanMap sakes={sakes} onOpen={setDetail} />
         )}
         {tab === "manage" && (
           <ManageView sakes={sakes} />

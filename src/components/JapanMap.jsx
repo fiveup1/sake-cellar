@@ -1,11 +1,21 @@
 import { useMemo, useRef, useEffect, useState } from "react";
 import japanSvg from "../lib/japanMapSvg";
-import { computeMapStats, colorLevel, LEVEL_COLORS, PREFECTURES, REGIONS, nextTargetRegion } from "../lib/japanMap";
+import { computeMapStats, colorLevel, LEVEL_COLORS, PREFECTURES, REGIONS, nextTargetRegion, regionToCode } from "../lib/japanMap";
 
 // 日本地圖「制霸」頁：地圖著色 + 制霸進度 + 八大地區進度 + 縣份排行
-export default function JapanMap({ sakes }) {
+export default function JapanMap({ sakes, onOpen }) {
   const gold = "#c9922a";
   const stats = useMemo(() => computeMapStats(sakes), [sakes]);
+  // 每縣 code -> 該縣喝過的酒清單（用於點選時列出酒名）
+  const sakesByCode = useMemo(() => {
+    const m = {};
+    for (const s of sakes || []) {
+      const code = regionToCode((s.info || {}).region);
+      if (code == null) continue;
+      (m[code] = m[code] || []).push(s);
+    }
+    return m;
+  }, [sakes]);
   const svgHostRef = useRef(null);
   const [picked, setPicked] = useState(null); // 點選的縣 { code, name, count }
 
@@ -93,13 +103,43 @@ export default function JapanMap({ sakes }) {
         </div>
       </div>
 
-      {/* 點選的縣提示 */}
+      {/* 點選的縣：顯示支數 + 列出該縣喝過的酒名 */}
       {picked && (
-        <div style={{ textAlign: "center", fontSize: 13, color: "var(--ink)", marginBottom: 16 }}>
-          {picked.name}（{picked.ja}）：
-          {picked.count > 0
-            ? <span style={{ color: gold, fontWeight: 700 }}>{picked.count} 支</span>
-            : <span style={{ color: "#8a7055" }}>尚未喝過</span>}
+        <div style={{ background: "rgba(201,146,42,0.07)", border: "1px solid rgba(201,146,42,0.22)", borderRadius: 12, padding: "13px 15px", marginBottom: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: picked.count > 0 ? 10 : 0 }}>
+            <span style={{ fontSize: 14, color: "var(--ink)", fontWeight: 600 }}>
+              {picked.name}（{picked.ja}）
+            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              {picked.count > 0
+                ? <span style={{ fontSize: 13, color: gold, fontWeight: 700 }}>{picked.count} 支</span>
+                : <span style={{ fontSize: 12, color: "#8a7055" }}>尚未喝過</span>}
+              <button onClick={() => setPicked(null)} style={{ background: "none", border: "none", color: "#8a7055", fontSize: 14, cursor: "pointer", lineHeight: 1 }}>✕</button>
+            </div>
+          </div>
+          {picked.count > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {(sakesByCode[picked.code] || []).map(s => {
+                const i = s.info || {};
+                return (
+                  <div
+                    key={s.id}
+                    onClick={() => onOpen && onOpen(s)}
+                    style={{ display: "flex", alignItems: "center", gap: 10, background: "rgba(255,255,255,0.03)", borderRadius: 9, padding: "9px 11px", cursor: onOpen ? "pointer" : "default" }}
+                  >
+                    {s.imageUrl
+                      ? <img src={s.imageUrl} alt="" loading="lazy" decoding="async" style={{ width: 30, height: 38, objectFit: "cover", borderRadius: 5, flexShrink: 0 }} />
+                      : <div style={{ width: 30, height: 38, borderRadius: 5, background: "rgba(201,146,42,0.12)", flexShrink: 0 }} />}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="mincho" style={{ fontSize: 13, color: "var(--ink)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{i.name || "未知酒款"}</div>
+                      {i.brewery && <div style={{ fontSize: 10, color: "#8a7055", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{i.brewery}</div>}
+                    </div>
+                    {onOpen && <span style={{ fontSize: 14, color: "#5a5042", flexShrink: 0 }}>›</span>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
