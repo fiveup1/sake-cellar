@@ -71,20 +71,18 @@ export default function JapanMap({ sakes, onOpen }) {
     svg.querySelectorAll("text.pref-label").forEach(t => {
       const rank = Number(t.getAttribute("data-arearank")) || 0;
       // z=1 時顯示前 ~8 大；z=2 顯示前 ~24；z>=3 全顯示
-      // 顯示策略：低倍率先顯示大縣（避免小縣擠在一起看不清），放大後全部顯示。
-      // 門檻放寬，確保放大後每個縣都看得到字。
+      // 顯示策略：低倍率先顯示大縣，放大後全部顯示。
       let showN;
-      if (z < 1.25) showN = 16;
-      else if (z < 1.7) showN = 30;
-      else showN = 47;               // 1.7× 以上全部 47 縣都顯示
+      if (z < 1.25) showN = 14;
+      else if (z < 1.8) showN = 30;
+      else showN = 47;               // 1.8× 以上全部 47 縣都顯示
       const visible = rank < showN;
       t.setAttribute("opacity", visible ? "1" : "0");
-      // 字級（viewBox 1000 單位；地圖顯示約 400px → 1px≈2.5 單位）。
-      // 基準約 34 單位（螢幕 ~13px），且「部分」反向縮放：放大時字會跟著變大一些，
-      // 讓放大後明顯看得到，而不是維持固定小字。
-      const fs = 34 / Math.pow(z, 0.5);
+      // 字級：基準約 34 單位（螢幕 ~13px）。指數 0.7 → 放大時字只略增，
+      // 地圖放更多、字放較少，密集區會逐漸分開、減少重疊。
+      const fs = 34 / Math.pow(z, 0.7);
       t.setAttribute("font-size", String(fs));
-      t.setAttribute("stroke-width", String(fs * 0.16));
+      t.setAttribute("stroke-width", String(fs * 0.18));
     });
   }, []);
 
@@ -92,6 +90,7 @@ export default function JapanMap({ sakes, onOpen }) {
   const highlightPicked = useCallback((code) => {
     const svg = svgElRef.current;
     if (!svg) return;
+    const labelLayer = svg.querySelector(".label-layer");
     svg.querySelectorAll("g[data-code]").forEach(g => {
       const c = Number(g.getAttribute("data-code"));
       const baseFill = g.getAttribute("data-fill") || LEVEL_COLORS[0];
@@ -99,16 +98,18 @@ export default function JapanMap({ sakes, onOpen }) {
       g.querySelectorAll("polygon, path").forEach(el => {
         el.setAttribute("fill", isSel ? "#f4d47a" : baseFill);       // 選取：明亮暖金
         el.setAttribute("stroke", isSel ? "#fff2cf" : "#0e0a06");    // 選取：亮描邊
-        el.setAttribute("stroke-width", isSel ? "2.2" : "0.6");
+        el.setAttribute("stroke-width", isSel ? "2.4" : "0.6");
       });
-      // 選取的縣浮到最上層，描邊不被鄰縣蓋住
-      if (isSel && g.parentNode) g.parentNode.appendChild(g);
+      // 選取的縣浮到「色塊層」最上（但仍在文字層之下，所以不會蓋到任何字）
+      if (isSel && g.parentNode && labelLayer) g.parentNode.insertBefore(g, labelLayer);
     });
-    // 對應標籤也高亮
+    // 標籤：選取的縣字體加粗、描邊加深，但維持白字（任何底色上都清楚）
     svg.querySelectorAll("text.pref-label").forEach(t => {
       const c = Number(t.getAttribute("data-code"));
-      t.setAttribute("fill", c === code ? "#1a120a" : "#f4ecd8");
-      t.setAttribute("font-weight", c === code ? "900" : "700");
+      const sel = c === code;
+      t.setAttribute("fill", "#ffffff");
+      t.setAttribute("stroke", sel ? "#5a3d12" : "#1a120a"); // 選取縣是亮金底，用深金描邊讓白字更立體
+      t.setAttribute("font-weight", sel ? "900" : "700");
     });
   }, []);
 
@@ -158,22 +159,29 @@ export default function JapanMap({ sakes, onOpen }) {
       });
       g.style.cursor = "pointer";
       g.onclick = (e) => { e.stopPropagation(); selectPrefecture(code); };
-      // 面積（getBBox 需已在 DOM；此時 svg 已插入 host）
+      // 取得該縣 translate（用於換算全域座標）
+      let tr = { x: 0, y: 0 };
+      const trm = (g.getAttribute("transform") || "").match(/translate\(\s*([-\d.]+)[,\s]+([-\d.]+)/);
+      if (trm) tr = { x: parseFloat(trm[1]), y: parseFloat(trm[2]) };
       let bbox = null;
       try { bbox = g.getBBox(); } catch { bbox = null; }
-      areas.push({ code, g, bbox, area: bbox ? bbox.width * bbox.height : 0 });
+      areas.push({ code, g, bbox, tr, area: bbox ? bbox.width * bbox.height : 0 });
     });
 
-    // 面積大到小排名
+    // 所有縣名放進「單一最上層文字圖層」，這樣字永遠不會被任何縣的色塊（含選取浮起的縣）蓋住
+    const labelLayer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    labelLayer.setAttribute("class", "label-layer");
+    labelLayer.setAttribute("pointer-events", "none");
+
+    // 面積大到小排名（決定低倍率時先顯示哪些）
     areas.sort((a, b) => b.area - a.area);
     areas.forEach((a, rank) => {
       if (!a.bbox) return;
-      // getBBox 回傳的是「該 g 本地座標」（在它自己的 transform 之前），
-      // 所以標籤要放進「同一個 g」裡，才會跟著該縣的 translate 落到正確位置。
-      const cx = a.bbox.x + a.bbox.width / 2;
-      const cy = a.bbox.y + a.bbox.height / 2;
+      // 全域座標 = 本地 bbox 中心 + 該縣 translate
+      const cx = a.bbox.x + a.bbox.width / 2 + a.tr.x;
+      const cy = a.bbox.y + a.bbox.height / 2 + a.tr.y;
       const p = PREFECTURES[a.code];
-      const label = p.zh.replace(/[縣県]$/, ""); // 縣名去尾字，短一點
+      const label = p.zh.replace(/[縣県]$/, "");
       const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
       t.setAttribute("class", "pref-label");
       t.setAttribute("data-code", String(a.code));
@@ -185,15 +193,19 @@ export default function JapanMap({ sakes, onOpen }) {
       t.setAttribute("font-size", "34");
       t.setAttribute("font-weight", "700");
       t.setAttribute("fill", "#f4ecd8");
-      t.setAttribute("stroke", "#0e0a06");
+      t.setAttribute("stroke", "#1a120a");
       t.setAttribute("stroke-width", "5.4");
-      t.setAttribute("paint-order", "stroke");       // 先描邊再填字，字在深色地圖上清楚
+      t.setAttribute("paint-order", "stroke");
       t.setAttribute("pointer-events", "none");
       t.setAttribute("opacity", "0");
       t.style.fontFamily = '"Noto Serif TC", serif';
       t.textContent = label;
-      a.g.appendChild(t); // ← 放進該縣的 g，繼承其 translate
+      labelLayer.appendChild(t);
     });
+    // 放進 .prefectures 群組內當最後一個子元素：繼承和各縣相同的外層 transform，
+    // 座標才會對齊；且因為是最後一個子元素，永遠畫在所有縣色塊之上（不被遮蔽）。
+    const prefLayer = svg.querySelector("g.prefectures") || svg;
+    prefLayer.appendChild(labelLayer);
 
     // 還原之前選取（資料變動時）
     if (pickedRef.current) highlightPicked(pickedRef.current.code);
