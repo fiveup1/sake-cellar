@@ -37,14 +37,29 @@ export default function JapanMap({ sakes, onOpen }) {
   const zoomRef = useRef(1);
   const panRef = useRef({ x: 0, y: 0 });
   const [, force] = useState(0); // 觸發重繪 transform
+  // 螢幕座標 = 世界座標 * scale + translate(tx,ty)。以此實作「以手勢中點為錨點」的縮放+平移。
   const applyTransform = useCallback(() => {
     const host = svgHostRef.current;
     if (!host) return;
     const { x, y } = panRef.current;
     host.style.transform = `translate(${x}px, ${y}px) scale(${zoomRef.current})`;
-    // 標籤反向縮放，維持螢幕上大小一致；並依縮放決定顯示哪些
     updateLabels();
   }, []);
+
+  // 限制平移範圍：地圖縮放後不可被拖出容器太多（至少保留可見）
+  const clampPanXY = () => {
+    const vp = viewportRef.current, host = svgHostRef.current;
+    if (!vp || !host) return;
+    const z = zoomRef.current;
+    const w = vp.clientWidth, h = vp.clientHeight;
+    // 內容在 scale 後的尺寸（host 寬=容器寬，正方形 aspect）
+    const contentW = w * z, contentH = h * z;
+    // tx 範圍：[w - contentW, 0]；z=1 時只能是 0
+    const minX = Math.min(0, w - contentW);
+    const minY = Math.min(0, h - contentH);
+    panRef.current.x = Math.max(minX, Math.min(0, panRef.current.x));
+    panRef.current.y = Math.max(minY, Math.min(0, panRef.current.y));
+  };
 
   // 依縮放倍率更新標籤：字體反向縮放（看起來大小固定），縮放越大顯示越多縣
   const updateLabels = useCallback(() => {
@@ -57,16 +72,15 @@ export default function JapanMap({ sakes, onOpen }) {
       const rank = Number(t.getAttribute("data-arearank")) || 0;
       // z=1 時顯示前 ~8 大；z=2 顯示前 ~24；z>=3 全顯示
       let showN;
-      if (z < 1.2) showN = 0;
-      else if (z < 1.6) showN = 10;
-      else if (z < 2.2) showN = 24;
-      else if (z < 3) showN = 38;
-      else showN = 47;
+      if (z < 1.15) showN = 12;      // 一進來就先顯示前 12 大縣
+      else if (z < 1.5) showN = 24;
+      else if (z < 2) showN = 36;
+      else showN = 47;               // 2× 以上全部顯示
       const visible = rank < showN;
       t.setAttribute("opacity", visible ? "1" : "0");
-      // 字體反向縮放：基準 20（viewBox 1000 座標），除以 z 維持螢幕大小
-      t.setAttribute("font-size", String(18 / z));
-      t.setAttribute("stroke-width", String(3 / z));
+      // 字體反向縮放：維持螢幕上大小一致（約等於基準 15px）
+      t.setAttribute("font-size", String(15 / z));
+      t.setAttribute("stroke-width", String(2.4 / z));
     });
   }, []);
 
@@ -182,66 +196,104 @@ export default function JapanMap({ sakes, onOpen }) {
     updateLabels();
   }, [stats, selectPrefecture, highlightPicked, updateLabels]);
 
-  // ── 縮放按鈕 ──
-  const clampPan = () => {
-    // 簡單限制：縮到 1 時歸零，避免地圖被平移出畫面
-    if (zoomRef.current <= 1.01) panRef.current = { x: 0, y: 0 };
-  };
-  const setZoomTo = (z) => {
-    z = Math.max(1, Math.min(5, z));
-    zoomRef.current = z;
-    setZoom(z);
-    clampPan();
+  // ── 以容器某點(screen x,y)為錨縮放到 newZoom：錨點下的世界座標在縮放後維持不動 ──
+  const zoomAtPoint = (newZoom, screenX, screenY) => {
+    newZoom = Math.max(1, Math.min(6, newZoom));
+    const z0 = zoomRef.current;
+    const { x: tx, y: ty } = panRef.current;
+    // 錨點對應的世界座標：world = (screen - t) / z0
+    const worldX = (screenX - tx) / z0;
+    const worldY = (screenY - ty) / z0;
+    // 縮放後要讓同一 world 仍落在同一 screen：t' = screen - world * newZoom
+    panRef.current.x = screenX - worldX * newZoom;
+    panRef.current.y = screenY - worldY * newZoom;
+    zoomRef.current = newZoom;
+    setZoom(newZoom);
+    clampPanXY();
     applyTransform();
   };
-  const zoomIn = () => setZoomTo(zoomRef.current + 0.6);
-  const zoomOut = () => setZoomTo(zoomRef.current - 0.6);
+  // 按鈕：以容器中心為錨
+  const zoomByButton = (delta) => {
+    const vp = viewportRef.current;
+    const cx = vp ? vp.clientWidth / 2 : 150;
+    const cy = vp ? vp.clientHeight / 2 : 150;
+    zoomAtPoint(zoomRef.current + delta, cx, cy);
+  };
+  const zoomIn = () => zoomByButton(0.7);
+  const zoomOut = () => zoomByButton(-0.7);
   const resetZoom = () => { zoomRef.current = 1; setZoom(1); panRef.current = { x: 0, y: 0 }; applyTransform(); };
 
-  // ── 觸控：單指拖曳平移、雙指捏放縮放 ──
+  // ── 觸控：單指拖曳平移、雙指捏放（同時平移，以中點為錨，像看照片）──
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
     const pointers = new Map();
-    let startDist = 0, startZoom = 1;
+    let pinch = null;   // { startDist, startZoom, startMid{x,y}, startPan{x,y} }
     let lastX = 0, lastY = 0, dragging = false;
+
+    const rectXY = (e) => {
+      const r = vp.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    const midOf = () => {
+      const pts = [...pointers.values()];
+      return { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+    };
+    const distOf = () => {
+      const pts = [...pointers.values()];
+      return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    };
 
     const onDown = (e) => {
       vp.setPointerCapture?.(e.pointerId);
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pointers.size === 1) { dragging = true; lastX = e.clientX; lastY = e.clientY; }
-      else if (pointers.size === 2) {
+      pointers.set(e.pointerId, rectXY(e));
+      if (pointers.size === 1) {
+        dragging = true;
+        const p = rectXY(e); lastX = p.x; lastY = p.y;
+      } else if (pointers.size === 2) {
         dragging = false;
-        const pts = [...pointers.values()];
-        startDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        startZoom = zoomRef.current;
+        pinch = { startDist: distOf(), startZoom: zoomRef.current, startMid: midOf(), startPan: { ...panRef.current } };
       }
     };
+
     const onMove = (e) => {
       if (!pointers.has(e.pointerId)) return;
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pointers.size === 2) {
-        const pts = [...pointers.values()];
-        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        if (startDist > 0) {
-          let z = startZoom * (dist / startDist);
-          z = Math.max(1, Math.min(5, z));
-          zoomRef.current = z; setZoom(z); clampPan(); applyTransform();
-        }
+      pointers.set(e.pointerId, rectXY(e));
+
+      if (pointers.size >= 2 && pinch) {
+        const dist = distOf();
+        const mid = midOf();
+        let z = pinch.startZoom * (dist / (pinch.startDist || 1));
+        z = Math.max(1, Math.min(6, z));
+        // 錨點 = 起始中點對應的世界座標（用起始 pan/zoom 算），縮放後維持在「現在的中點」
+        const worldX = (pinch.startMid.x - pinch.startPan.x) / pinch.startZoom;
+        const worldY = (pinch.startMid.y - pinch.startPan.y) / pinch.startZoom;
+        panRef.current.x = mid.x - worldX * z;   // 同時跟著中點平移
+        panRef.current.y = mid.y - worldY * z;
+        zoomRef.current = z; setZoom(z);
+        clampPanXY(); applyTransform();
         e.preventDefault();
-      } else if (dragging && zoomRef.current > 1.01) {
-        const dx = e.clientX - lastX, dy = e.clientY - lastY;
-        lastX = e.clientX; lastY = e.clientY;
-        panRef.current = { x: panRef.current.x + dx, y: panRef.current.y + dy };
-        applyTransform();
+      } else if (dragging && pointers.size === 1 && zoomRef.current > 1.001) {
+        const p = rectXY(e);
+        panRef.current.x += p.x - lastX;
+        panRef.current.y += p.y - lastY;
+        lastX = p.x; lastY = p.y;
+        clampPanXY(); applyTransform();
         e.preventDefault();
       }
     };
+
     const onUp = (e) => {
       pointers.delete(e.pointerId);
-      if (pointers.size < 2) startDist = 0;
+      if (pointers.size < 2) pinch = null;
+      if (pointers.size === 1) {
+        // 從雙指放開剩一指，接續拖曳：重設基準點避免跳動
+        const p = [...pointers.values()][0];
+        lastX = p.x; lastY = p.y; dragging = true;
+      }
       if (pointers.size === 0) dragging = false;
     };
+
     vp.addEventListener("pointerdown", onDown);
     vp.addEventListener("pointermove", onMove, { passive: false });
     vp.addEventListener("pointerup", onUp);
@@ -260,7 +312,7 @@ export default function JapanMap({ sakes, onOpen }) {
   // 點縣份（地圖或排行）後，把酒單捲進視野
   const pickAndScroll = (code) => {
     selectPrefecture(code);
-    setTimeout(() => pickedCardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+    setTimeout(() => pickedCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
   };
 
   const btnStyle = { width: 38, height: 38, borderRadius: 10, background: "rgba(14,10,6,0.85)", border: "1px solid rgba(201,146,42,0.35)", color: gold, fontSize: 18, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", backdropFilter: "blur(4px)" };
@@ -298,7 +350,7 @@ export default function JapanMap({ sakes, onOpen }) {
           ref={viewportRef}
           style={{ position: "relative", width: "100%", overflow: "hidden", borderRadius: 10, touchAction: "none", aspectRatio: "1 / 1", background: "#0e0a06" }}
         >
-          <div ref={svgHostRef} style={{ width: "100%", transformOrigin: "0 0", willChange: "transform" }} />
+          <div ref={svgHostRef} style={{ width: "100%", transformOrigin: "0 0" }} />
           {/* 縮放控制按鈕 */}
           <div style={{ position: "absolute", right: 10, bottom: 10, display: "flex", flexDirection: "column", gap: 8 }}>
             <div style={btnStyle} onClick={zoomIn}>＋</div>
