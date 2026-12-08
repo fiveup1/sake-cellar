@@ -71,16 +71,20 @@ export default function JapanMap({ sakes, onOpen }) {
     svg.querySelectorAll("text.pref-label").forEach(t => {
       const rank = Number(t.getAttribute("data-arearank")) || 0;
       // z=1 時顯示前 ~8 大；z=2 顯示前 ~24；z>=3 全顯示
+      // 顯示策略：低倍率先顯示大縣（避免小縣擠在一起看不清），放大後全部顯示。
+      // 門檻放寬，確保放大後每個縣都看得到字。
       let showN;
-      if (z < 1.15) showN = 12;      // 一進來就先顯示前 12 大縣
-      else if (z < 1.5) showN = 24;
-      else if (z < 2) showN = 36;
-      else showN = 47;               // 2× 以上全部顯示
+      if (z < 1.25) showN = 16;
+      else if (z < 1.7) showN = 30;
+      else showN = 47;               // 1.7× 以上全部 47 縣都顯示
       const visible = rank < showN;
       t.setAttribute("opacity", visible ? "1" : "0");
-      // 字體反向縮放：維持螢幕上大小一致（約等於基準 15px）
-      t.setAttribute("font-size", String(15 / z));
-      t.setAttribute("stroke-width", String(2.4 / z));
+      // 字級（viewBox 1000 單位；地圖顯示約 400px → 1px≈2.5 單位）。
+      // 基準約 34 單位（螢幕 ~13px），且「部分」反向縮放：放大時字會跟著變大一些，
+      // 讓放大後明顯看得到，而不是維持固定小字。
+      const fs = 34 / Math.pow(z, 0.5);
+      t.setAttribute("font-size", String(fs));
+      t.setAttribute("stroke-width", String(fs * 0.16));
     });
   }, []);
 
@@ -178,11 +182,11 @@ export default function JapanMap({ sakes, onOpen }) {
       t.setAttribute("y", String(cy));
       t.setAttribute("text-anchor", "middle");
       t.setAttribute("dominant-baseline", "central");
-      t.setAttribute("font-size", "18");
+      t.setAttribute("font-size", "34");
       t.setAttribute("font-weight", "700");
       t.setAttribute("fill", "#f4ecd8");
       t.setAttribute("stroke", "#0e0a06");
-      t.setAttribute("stroke-width", "3");
+      t.setAttribute("stroke-width", "5.4");
       t.setAttribute("paint-order", "stroke");       // 先描邊再填字，字在深色地圖上清楚
       t.setAttribute("pointer-events", "none");
       t.setAttribute("opacity", "0");
