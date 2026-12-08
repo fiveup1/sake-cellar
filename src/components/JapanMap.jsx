@@ -1,12 +1,20 @@
-import { useMemo, useRef, useEffect, useState } from "react";
+import { useMemo, useRef, useEffect, useState, useCallback } from "react";
 import japanSvg from "../lib/japanMapSvg";
 import { computeMapStats, colorLevel, LEVEL_COLORS, PREFECTURES, REGIONS, nextTargetRegion, regionToCode } from "../lib/japanMap";
 
-// 日本地圖「制霸」頁：地圖著色 + 制霸進度 + 八大地區進度 + 縣份排行
+// code -> 地區顯示名（宮城縣(東北) 用）
+const REGION_NAME_BY_CODE = (() => {
+  const m = {};
+  for (const r of REGIONS) for (const c of r.codes) m[c] = r.name;
+  return m;
+})();
+
+// 日本地圖「制霸」頁：可縮放地圖 + 縣名標籤 + 選取高亮 + 制霸進度 + 地區進度 + 縣份排行
 export default function JapanMap({ sakes, onOpen }) {
   const gold = "#c9922a";
   const stats = useMemo(() => computeMapStats(sakes), [sakes]);
-  // 每縣 code -> 該縣喝過的酒清單（用於點選時列出酒名）
+
+  // 每縣 code -> 該縣喝過的酒清單
   const sakesByCode = useMemo(() => {
     const m = {};
     for (const s of sakes || []) {
@@ -16,57 +24,252 @@ export default function JapanMap({ sakes, onOpen }) {
     }
     return m;
   }, [sakes]);
-  const svgHostRef = useRef(null);
-  const [picked, setPicked] = useState(null); // 點選的縣 { code, name, count }
 
-  // 把 SVG 注入後，依每縣支數著色，並掛上點擊事件
+  const svgHostRef = useRef(null);
+  const viewportRef = useRef(null);
+  const svgElRef = useRef(null);
+  const [picked, setPicked] = useState(null); // { code, name, ja, count }
+  const pickedRef = useRef(null);
+  const pickedCardRef = useRef(null);
+
+  // 縮放 / 平移狀態
+  const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  const [, force] = useState(0); // 觸發重繪 transform
+  const applyTransform = useCallback(() => {
+    const host = svgHostRef.current;
+    if (!host) return;
+    const { x, y } = panRef.current;
+    host.style.transform = `translate(${x}px, ${y}px) scale(${zoomRef.current})`;
+    // 標籤反向縮放，維持螢幕上大小一致；並依縮放決定顯示哪些
+    updateLabels();
+  }, []);
+
+  // 依縮放倍率更新標籤：字體反向縮放（看起來大小固定），縮放越大顯示越多縣
+  const updateLabels = useCallback(() => {
+    const svg = svgElRef.current;
+    if (!svg) return;
+    const z = zoomRef.current;
+    // 顯示門檻：z<1.25 只顯示大縣(area 大的)；z 越大門檻越低，逐一浮現
+    // areaRank: 0(最大) ~ 46(最小)，用 data-arearank 存
+    svg.querySelectorAll("text.pref-label").forEach(t => {
+      const rank = Number(t.getAttribute("data-arearank")) || 0;
+      // z=1 時顯示前 ~8 大；z=2 顯示前 ~24；z>=3 全顯示
+      let showN;
+      if (z < 1.2) showN = 0;
+      else if (z < 1.6) showN = 10;
+      else if (z < 2.2) showN = 24;
+      else if (z < 3) showN = 38;
+      else showN = 47;
+      const visible = rank < showN;
+      t.setAttribute("opacity", visible ? "1" : "0");
+      // 字體反向縮放：基準 20（viewBox 1000 座標），除以 z 維持螢幕大小
+      t.setAttribute("font-size", String(18 / z));
+      t.setAttribute("stroke-width", String(3 / z));
+    });
+  }, []);
+
+  // 高亮選取的縣
+  const highlightPicked = useCallback((code) => {
+    const svg = svgElRef.current;
+    if (!svg) return;
+    svg.querySelectorAll("g[data-code]").forEach(g => {
+      const c = Number(g.getAttribute("data-code"));
+      const baseFill = g.getAttribute("data-fill") || LEVEL_COLORS[0];
+      const isSel = c === code;
+      g.querySelectorAll("polygon, path").forEach(el => {
+        el.setAttribute("fill", isSel ? "#f4d47a" : baseFill);       // 選取：明亮暖金
+        el.setAttribute("stroke", isSel ? "#fff2cf" : "#0e0a06");    // 選取：亮描邊
+        el.setAttribute("stroke-width", isSel ? "2.2" : "0.6");
+      });
+      // 選取的縣浮到最上層，描邊不被鄰縣蓋住
+      if (isSel && g.parentNode) g.parentNode.appendChild(g);
+    });
+    // 對應標籤也高亮
+    svg.querySelectorAll("text.pref-label").forEach(t => {
+      const c = Number(t.getAttribute("data-code"));
+      t.setAttribute("fill", c === code ? "#1a120a" : "#f4ecd8");
+      t.setAttribute("font-weight", c === code ? "900" : "700");
+    });
+  }, []);
+
+  // 選一個縣（地圖或排行共用）
+  const selectPrefecture = useCallback((code) => {
+    const p = PREFECTURES[code];
+    const count = stats.perCode[code] || 0;
+    const next = { code, name: p.zh, ja: p.ja, count };
+    pickedRef.current = next;
+    setPicked(next);
+    highlightPicked(code);
+  }, [stats, highlightPicked]);
+
+  // 注入 SVG、著色、加標籤、掛事件
   useEffect(() => {
     const host = svgHostRef.current;
     if (!host) return;
     host.innerHTML = japanSvg;
     const svg = host.querySelector("svg");
     if (!svg) return;
+    svgElRef.current = svg;
     svg.removeAttribute("width");
     svg.removeAttribute("height");
     svg.style.width = "100%";
     svg.style.height = "auto";
     svg.style.display = "block";
 
-    // 把輔助線（沖繩引線等 boundary-line）調暗，避免白色刮痕感
+    // 輔助線調暗
     svg.querySelectorAll(".boundary-line, line").forEach(el => {
       el.setAttribute("stroke", "#3a3025");
       el.setAttribute("stroke-width", "1");
     });
 
-    const groups = svg.querySelectorAll("g.prefecture, g[data-code]");
+    // 著色 + 記錄基礎色 + 點擊
+    const groups = Array.from(svg.querySelectorAll("g.prefecture, g[data-code]"));
+    const areas = []; // 計算面積排名（決定標籤浮現順序）
     groups.forEach(g => {
       const code = Number(g.getAttribute("data-code"));
       if (!code) return;
       const count = stats.perCode[code] || 0;
-      const level = colorLevel(count, stats.maxCount);
-      const fill = LEVEL_COLORS[level];
-      // 對 g 底下所有 polygon/path 上色
+      const fill = LEVEL_COLORS[colorLevel(count, stats.maxCount)];
+      g.setAttribute("data-fill", fill);
       g.querySelectorAll("polygon, path").forEach(el => {
         el.setAttribute("fill", fill);
         el.setAttribute("stroke", "#0e0a06");
         el.setAttribute("stroke-width", "0.6");
       });
       g.style.cursor = "pointer";
-      g.onclick = () => {
-        const p = PREFECTURES[code];
-        setPicked({ code, name: p.zh, ja: p.ja, count });
-      };
+      g.onclick = (e) => { e.stopPropagation(); selectPrefecture(code); };
+      // 面積（getBBox 需已在 DOM；此時 svg 已插入 host）
+      let bbox = null;
+      try { bbox = g.getBBox(); } catch { bbox = null; }
+      areas.push({ code, g, bbox, area: bbox ? bbox.width * bbox.height : 0 });
     });
-  }, [stats]);
+
+    // 面積大到小排名
+    areas.sort((a, b) => b.area - a.area);
+    areas.forEach((a, rank) => {
+      if (!a.bbox) return;
+      // getBBox 回傳的是「該 g 本地座標」（在它自己的 transform 之前），
+      // 所以標籤要放進「同一個 g」裡，才會跟著該縣的 translate 落到正確位置。
+      const cx = a.bbox.x + a.bbox.width / 2;
+      const cy = a.bbox.y + a.bbox.height / 2;
+      const p = PREFECTURES[a.code];
+      const label = p.zh.replace(/[縣県]$/, ""); // 縣名去尾字，短一點
+      const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      t.setAttribute("class", "pref-label");
+      t.setAttribute("data-code", String(a.code));
+      t.setAttribute("data-arearank", String(rank));
+      t.setAttribute("x", String(cx));
+      t.setAttribute("y", String(cy));
+      t.setAttribute("text-anchor", "middle");
+      t.setAttribute("dominant-baseline", "central");
+      t.setAttribute("font-size", "18");
+      t.setAttribute("font-weight", "700");
+      t.setAttribute("fill", "#f4ecd8");
+      t.setAttribute("stroke", "#0e0a06");
+      t.setAttribute("stroke-width", "3");
+      t.setAttribute("paint-order", "stroke");       // 先描邊再填字，字在深色地圖上清楚
+      t.setAttribute("pointer-events", "none");
+      t.setAttribute("opacity", "0");
+      t.style.fontFamily = '"Noto Serif TC", serif';
+      t.textContent = label;
+      a.g.appendChild(t); // ← 放進該縣的 g，繼承其 translate
+    });
+
+    // 還原之前選取（資料變動時）
+    if (pickedRef.current) highlightPicked(pickedRef.current.code);
+    updateLabels();
+  }, [stats, selectPrefecture, highlightPicked, updateLabels]);
+
+  // ── 縮放按鈕 ──
+  const clampPan = () => {
+    // 簡單限制：縮到 1 時歸零，避免地圖被平移出畫面
+    if (zoomRef.current <= 1.01) panRef.current = { x: 0, y: 0 };
+  };
+  const setZoomTo = (z) => {
+    z = Math.max(1, Math.min(5, z));
+    zoomRef.current = z;
+    setZoom(z);
+    clampPan();
+    applyTransform();
+  };
+  const zoomIn = () => setZoomTo(zoomRef.current + 0.6);
+  const zoomOut = () => setZoomTo(zoomRef.current - 0.6);
+  const resetZoom = () => { zoomRef.current = 1; setZoom(1); panRef.current = { x: 0, y: 0 }; applyTransform(); };
+
+  // ── 觸控：單指拖曳平移、雙指捏放縮放 ──
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const pointers = new Map();
+    let startDist = 0, startZoom = 1;
+    let lastX = 0, lastY = 0, dragging = false;
+
+    const onDown = (e) => {
+      vp.setPointerCapture?.(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) { dragging = true; lastX = e.clientX; lastY = e.clientY; }
+      else if (pointers.size === 2) {
+        dragging = false;
+        const pts = [...pointers.values()];
+        startDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        startZoom = zoomRef.current;
+      }
+    };
+    const onMove = (e) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 2) {
+        const pts = [...pointers.values()];
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (startDist > 0) {
+          let z = startZoom * (dist / startDist);
+          z = Math.max(1, Math.min(5, z));
+          zoomRef.current = z; setZoom(z); clampPan(); applyTransform();
+        }
+        e.preventDefault();
+      } else if (dragging && zoomRef.current > 1.01) {
+        const dx = e.clientX - lastX, dy = e.clientY - lastY;
+        lastX = e.clientX; lastY = e.clientY;
+        panRef.current = { x: panRef.current.x + dx, y: panRef.current.y + dy };
+        applyTransform();
+        e.preventDefault();
+      }
+    };
+    const onUp = (e) => {
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) startDist = 0;
+      if (pointers.size === 0) dragging = false;
+    };
+    vp.addEventListener("pointerdown", onDown);
+    vp.addEventListener("pointermove", onMove, { passive: false });
+    vp.addEventListener("pointerup", onUp);
+    vp.addEventListener("pointercancel", onUp);
+    return () => {
+      vp.removeEventListener("pointerdown", onDown);
+      vp.removeEventListener("pointermove", onMove);
+      vp.removeEventListener("pointerup", onUp);
+      vp.removeEventListener("pointercancel", onUp);
+    };
+  }, [applyTransform]);
 
   const target = nextTargetRegion(stats.regionProgress);
   const pct = Math.round((stats.conquered / stats.total) * 100);
+
+  // 點縣份（地圖或排行）後，把酒單捲進視野
+  const pickAndScroll = (code) => {
+    selectPrefecture(code);
+    setTimeout(() => pickedCardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+  };
+
+  const btnStyle = { width: 38, height: 38, borderRadius: 10, background: "rgba(14,10,6,0.85)", border: "1px solid rgba(201,146,42,0.35)", color: gold, fontSize: 18, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", backdropFilter: "blur(4px)" };
 
   return (
     <div className="fade-in">
       <div className="mincho" style={{ fontSize: 20, color: gold, marginBottom: 4 }}>日本制霸地圖</div>
       <div style={{ fontSize: 12, color: "#8a7055", marginBottom: 16 }}>
-        喝過的縣份會點亮，顏色越深代表喝過越多支
+        喝過的縣份會點亮，顏色越深代表越多支 · 雙指縮放或用 ＋/－ 放大看縣名
       </div>
 
       {/* 制霸進度卡 */}
@@ -76,7 +279,6 @@ export default function JapanMap({ sakes, onOpen }) {
           <span style={{ fontSize: 15, color: "#8a7055" }}>/ {stats.total} 都道府縣</span>
           <span style={{ marginLeft: "auto", fontSize: 13, color: gold, fontWeight: 700 }}>{pct}%</span>
         </div>
-        {/* 進度條 */}
         <div style={{ background: "rgba(255,255,255,0.08)", borderRadius: 99, height: 7, marginTop: 10, overflow: "hidden" }}>
           <div style={{ height: "100%", width: `${pct}%`, background: `linear-gradient(90deg,${gold},#e8b84b)`, borderRadius: 99, transition: "width .5s" }} />
         </div>
@@ -90,11 +292,28 @@ export default function JapanMap({ sakes, onOpen }) {
         )}
       </div>
 
-      {/* 地圖 */}
+      {/* 地圖（可縮放／平移） */}
       <div style={{ background: "rgba(255,255,255,0.02)", border: "1px solid var(--line)", borderRadius: 14, padding: 10, marginBottom: 8 }}>
-        <div ref={svgHostRef} style={{ width: "100%" }} />
+        <div
+          ref={viewportRef}
+          style={{ position: "relative", width: "100%", overflow: "hidden", borderRadius: 10, touchAction: "none", aspectRatio: "1 / 1", background: "#0e0a06" }}
+        >
+          <div ref={svgHostRef} style={{ width: "100%", transformOrigin: "0 0", willChange: "transform" }} />
+          {/* 縮放控制按鈕 */}
+          <div style={{ position: "absolute", right: 10, bottom: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={btnStyle} onClick={zoomIn}>＋</div>
+            <div style={btnStyle} onClick={zoomOut}>－</div>
+            {zoom > 1.01 && <div style={{ ...btnStyle, fontSize: 12 }} onClick={resetZoom}>重置</div>}
+          </div>
+          {/* 目前倍率 */}
+          {zoom > 1.01 && (
+            <div style={{ position: "absolute", left: 10, bottom: 10, fontSize: 11, color: "#bba080", background: "rgba(14,10,6,0.7)", padding: "3px 8px", borderRadius: 7 }}>
+              {zoom.toFixed(1)}×
+            </div>
+          )}
+        </div>
         {/* 圖例 */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 8 }}>
           <span style={{ fontSize: 10, color: "#665a44" }}>少</span>
           {[1, 2, 3, 4].map(l => (
             <span key={l} style={{ width: 20, height: 9, borderRadius: 2, background: LEVEL_COLORS[l], display: "inline-block" }} />
@@ -103,18 +322,19 @@ export default function JapanMap({ sakes, onOpen }) {
         </div>
       </div>
 
-      {/* 點選的縣：顯示支數 + 列出該縣喝過的酒名 */}
+      {/* 點選的縣：支數 + 酒名清單 */}
       {picked && (
-        <div style={{ background: "rgba(201,146,42,0.07)", border: "1px solid rgba(201,146,42,0.22)", borderRadius: 12, padding: "13px 15px", marginBottom: 16 }}>
+        <div ref={pickedCardRef} style={{ background: "rgba(201,146,42,0.07)", border: "1px solid rgba(201,146,42,0.22)", borderRadius: 12, padding: "13px 15px", marginBottom: 16 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: picked.count > 0 ? 10 : 0 }}>
             <span style={{ fontSize: 14, color: "var(--ink)", fontWeight: 600 }}>
               {picked.name}（{picked.ja}）
+              <span style={{ fontSize: 11, color: "#8a7055", marginLeft: 6 }}>{REGION_NAME_BY_CODE[picked.code]}</span>
             </span>
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               {picked.count > 0
                 ? <span style={{ fontSize: 13, color: gold, fontWeight: 700 }}>{picked.count} 支</span>
                 : <span style={{ fontSize: 12, color: "#8a7055" }}>尚未喝過</span>}
-              <button onClick={() => setPicked(null)} style={{ background: "none", border: "none", color: "#8a7055", fontSize: 14, cursor: "pointer", lineHeight: 1 }}>✕</button>
+              <button onClick={() => { setPicked(null); pickedRef.current = null; highlightPicked(-1); }} style={{ background: "none", border: "none", color: "#8a7055", fontSize: 14, cursor: "pointer", lineHeight: 1 }}>✕</button>
             </div>
           </div>
           {picked.count > 0 && (
@@ -161,15 +381,22 @@ export default function JapanMap({ sakes, onOpen }) {
         </div>
       </div>
 
-      {/* 縣份排行 */}
+      {/* 縣份排行（可點，列出該縣的酒） */}
       {stats.ranking.length > 0 && (
         <div>
-          <div style={{ fontSize: 13, color: gold, letterSpacing: 1, marginBottom: 10 }}>縣份排行</div>
+          <div style={{ fontSize: 13, color: gold, letterSpacing: 1, marginBottom: 10 }}>縣份排行 <span style={{ fontSize: 11, color: "#665a44", fontWeight: 400 }}>· 點縣份看酒單</span></div>
           <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
             {stats.ranking.map((r, idx) => (
-              <div key={r.code} style={{ display: "flex", alignItems: "center", gap: 12, background: "rgba(255,255,255,0.03)", borderRadius: 10, padding: "10px 14px" }}>
+              <div
+                key={r.code}
+                onClick={() => pickAndScroll(r.code)}
+                style={{ display: "flex", alignItems: "center", gap: 12, background: picked && picked.code === r.code ? "rgba(201,146,42,0.14)" : "rgba(255,255,255,0.03)", border: picked && picked.code === r.code ? "1px solid rgba(201,146,42,0.4)" : "1px solid transparent", borderRadius: 10, padding: "10px 14px", cursor: "pointer" }}
+              >
                 <span style={{ width: 26, height: 26, flexShrink: 0, borderRadius: "50%", background: idx < 3 ? gold : "rgba(255,255,255,0.08)", color: idx < 3 ? "#0e0a06" : "#8a7055", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700 }}>{idx + 1}</span>
-                <span style={{ flex: 1, fontSize: 14, color: "var(--ink)" }}>{r.name}</span>
+                <span style={{ flex: 1, fontSize: 14, color: "var(--ink)" }}>
+                  {r.name}
+                  <span style={{ fontSize: 11, color: "#8a7055", marginLeft: 5 }}>（{REGION_NAME_BY_CODE[r.code]}）</span>
+                </span>
                 <span style={{ fontSize: 13, color: gold, fontWeight: 600 }}>{r.count} 支</span>
               </div>
             ))}
@@ -177,7 +404,6 @@ export default function JapanMap({ sakes, onOpen }) {
         </div>
       )}
 
-      {/* 未對應提示 */}
       {stats.unmatched > 0 && (
         <div style={{ fontSize: 11, color: "#665a44", marginTop: 16, textAlign: "center" }}>
           另有 {stats.unmatched} 支日本酒的產地無法對應到縣份（辨識資料較模糊）
