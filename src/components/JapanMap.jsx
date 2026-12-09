@@ -165,7 +165,18 @@ export default function JapanMap({ sakes, onOpen }) {
       if (trm) tr = { x: parseFloat(trm[1]), y: parseFloat(trm[2]) };
       let bbox = null;
       try { bbox = g.getBBox(); } catch { bbox = null; }
-      areas.push({ code, g, bbox, tr, area: bbox ? bbox.width * bbox.height : 0 });
+      // 標籤定位改用「面積最大的子圖形(本島)」中心，而非整體 bbox 中心。
+      // 否則像鹿兒島、長崎、東京都這種含遠方離島的縣，整體 bbox 中心會被離島拉到海上。
+      let labelBox = bbox;
+      let maxA = 0;
+      g.querySelectorAll("polygon, path").forEach(el => {
+        let b = null;
+        try { b = el.getBBox(); } catch { b = null; }
+        if (!b) return;
+        const a = b.width * b.height;
+        if (a > maxA) { maxA = a; labelBox = b; }
+      });
+      areas.push({ code, g, bbox, labelBox, tr, area: bbox ? bbox.width * bbox.height : 0 });
     });
 
     // 所有縣名放進「單一最上層文字圖層」，這樣字永遠不會被任何縣的色塊（含選取浮起的縣）蓋住
@@ -177,9 +188,10 @@ export default function JapanMap({ sakes, onOpen }) {
     areas.sort((a, b) => b.area - a.area);
     areas.forEach((a, rank) => {
       if (!a.bbox) return;
-      // 全域座標 = 本地 bbox 中心 + 該縣 translate
-      const cx = a.bbox.x + a.bbox.width / 2 + a.tr.x;
-      const cy = a.bbox.y + a.bbox.height / 2 + a.tr.y;
+      // 全域座標 = 本島(最大子圖形) bbox 中心 + 該縣 translate
+      const lb = a.labelBox || a.bbox;
+      const cx = lb.x + lb.width / 2 + a.tr.x;
+      const cy = lb.y + lb.height / 2 + a.tr.y;
       const p = PREFECTURES[a.code];
       const label = p.zh.replace(/[縣県]$/, "");
       const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
